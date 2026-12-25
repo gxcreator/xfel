@@ -1,0 +1,5 @@
+MEMORY
+{
+	ram : ORIGIN = 0x00118000, LENGTH = 0x1000
+}
+INCLUDE ../common.ld

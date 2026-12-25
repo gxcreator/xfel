@@ -9,6 +9,7 @@ The table below lists all chips that support DDR initialization. Chips that requ
 | H616 / H313 / H618 / T507 | `lpddr4` |
 | V3s / S3 | `v3s`, `s3` |
 | V851 / V853 | `v851`, `v853` |
+| R329 | Automatic by default; `ddr3`, `r329`, `r329-n3`, `r329-s3`, `r329-n4` |
 | R528 / T113 | `r528-s3`, `t113-s3`, `t113-s4` |
 | R128 | `r128-s2`, `r128-s3`, `xr875` |
 | T153 | `t153-m3` |
@@ -18,3 +19,5 @@ The table below lists all chips that support DDR initialization. Chips that requ
 | F101 | `f101-s2`, `f101-s3` |
 | V821 | Default config (no type needed) |
 | V831 | Default config (no type needed) |
+
+On R329, `xfel ddr` initializes the in-package DDR3 at `0x40000000` and detects its size. A package name also checks the detected capacity: 128 MiB for R329-N3 and R329-S3, or 256 MiB for R329-N4.

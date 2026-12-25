@@ -79,7 +79,8 @@ static const struct spinand_info_t spinand_infos[] = {
 	{ "MT29F1G01AAADD",  SPINAND_ID(0x2c, 0x12),       2048,  64,  64, 1024, 1, 1 },
 	{ "MT29F1G01ABAFD",  SPINAND_ID(0x2c, 0x14),       2048, 128,  64, 1024, 1, 1 },
 	{ "MT29F2G01AAAED",  SPINAND_ID(0x2c, 0x9f),       2048,  64,  64, 2048, 2, 1 },
-	{ "MT29F2G01ABAGD",  SPINAND_ID(0x2c, 0x24),       2048, 128,  64, 2048, 2, 1 },
+	/* ESMT F50L2G41XA (2B) also reports Micron's ID and model (datasheet pp. 21-22). */
+	{ "MT29F2G01ABAGD / F50L2G41XA", SPINAND_ID(0x2c, 0x24), 2048, 128, 64, 2048, 2, 1 },
 	{ "MT29F4G01AAADD",  SPINAND_ID(0x2c, 0x32),       2048,  64,  64, 4096, 2, 1 },
 	{ "MT29F4G01ABAFD",  SPINAND_ID(0x2c, 0x34),       4096, 256,  64, 2048, 1, 1 },
 	{ "MT29F4G01ADAGD",  SPINAND_ID(0x2c, 0x36),       2048, 128,  64, 2048, 2, 2 },
@@ -243,33 +244,46 @@ static inline int spinand_wait_for_busy(struct xfel_ctx_t * ctx, struct spinand_
 	cbuf[clen++] = SPI_CMD_SPINAND_WAIT;
 	cbuf[clen++] = SPI_CMD_DESELECT;
 	cbuf[clen++] = SPI_CMD_END;
-	if(clen <= pdat->cmdlen)
-	{
-		fel_chip_spi_run(ctx, cbuf, clen);
-		return 1;
-	}
-	return 0;
+	return clen <= pdat->cmdlen && fel_chip_spi_run(ctx, cbuf, clen);
 }
 
-static int spinand_helper_init(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat)
+static int spinand_probe(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat)
+{
+	return fel_spi_init(ctx, &pdat->swapbuf, &pdat->swaplen, &pdat->cmdlen) && spinand_info(ctx, pdat);
+}
+
+static uint64_t spinand_capacity(const struct spinand_info_t * info)
+{
+	return (uint64_t)info->page_size * info->pages_per_block * info->blocks_per_die * info->ndies;
+}
+
+static int spinand_in_range(const struct spinand_info_t * info, uint64_t addr, uint64_t len)
+{
+	uint64_t capacity = spinand_capacity(info);
+	return len && addr < capacity && len <= capacity - addr;
+}
+
+static int spinand_prepare_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat)
 {
 	uint8_t val;
 
-	if(fel_spi_init(ctx, &pdat->swapbuf, &pdat->swaplen, &pdat->cmdlen) && spinand_info(ctx, pdat))
-	{
-		spinand_reset(ctx, pdat);
-		spinand_wait_for_busy(ctx, pdat);
-		if(spinand_get_feature(ctx, pdat, OPCODE_FEATURE_PROTECT, &val) && (val != 0x0))
-		{
-			spinand_set_feature(ctx, pdat, OPCODE_FEATURE_PROTECT, 0x0);
-			spinand_wait_for_busy(ctx, pdat);
-		}
-		return 1;
-	}
-	return 0;
+	if(!spinand_reset(ctx, pdat) || !spinand_wait_for_busy(ctx, pdat))
+		return 0;
+	if(!spinand_get_feature(ctx, pdat, OPCODE_FEATURE_PROTECT, &val))
+		return 0;
+	return !val || (spinand_set_feature(ctx, pdat, OPCODE_FEATURE_PROTECT, 0) && spinand_wait_for_busy(ctx, pdat));
 }
 
-static void spinand_helper_read(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat, uint32_t addr, uint8_t * buf, uint32_t count)
+/* Multi-plane parts (e.g. MT29F2G01ABAGD) select the cache plane above
+ * the data and spare column bits, using the low bit of the block number. */
+static uint32_t spinand_column(const struct spinand_info_t * info, uint32_t page, uint32_t column)
+{
+	if(info->planes_per_die == 2 && ((page / info->pages_per_block) & 1))
+		column |= info->page_size << 1;
+	return column;
+}
+
+static int spinand_helper_read(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat, uint32_t addr, uint8_t * buf, uint32_t count)
 {
 	uint32_t pa, ca;
 	uint32_t n;
@@ -284,21 +298,24 @@ static void spinand_helper_read(struct xfel_ctx_t * ctx, struct spinand_pdata_t 
 		tx[1] = (uint8_t)(pa >> 16);
 		tx[2] = (uint8_t)(pa >> 8);
 		tx[3] = (uint8_t)(pa >> 0);
-		fel_spi_xfer(ctx, pdat->swapbuf, pdat->swaplen, pdat->cmdlen, tx, 4, 0, 0);
-		spinand_wait_for_busy(ctx, pdat);
+		if(!fel_spi_xfer(ctx, pdat->swapbuf, pdat->swaplen, pdat->cmdlen, tx, 4, 0, 0) ||
+		   !spinand_wait_for_busy(ctx, pdat))
+			return 0;
+		ca = spinand_column(&pdat->info, pa, ca);
 		tx[0] = OPCODE_READ_PAGE_FROM_CACHE;
 		tx[1] = (uint8_t)(ca >> 8);
 		tx[2] = (uint8_t)(ca >> 0);
 		tx[3] = 0x0;
-		fel_spi_xfer(ctx, pdat->swapbuf, pdat->swaplen, pdat->cmdlen, tx, 4, buf, n);
-		spinand_wait_for_busy(ctx, pdat);
+		if(!fel_spi_xfer(ctx, pdat->swapbuf, pdat->swaplen, pdat->cmdlen, tx, 4, buf, n))
+			return 0;
 		addr += n;
 		buf += n;
 		count -= n;
 	}
+	return 1;
 }
 
-static void spinand_helper_erase(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat, uint64_t addr, uint64_t count)
+static int spinand_helper_erase(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat, uint64_t addr, uint64_t count)
 {
 	uint64_t base;
 	int64_t cnt;
@@ -336,22 +353,25 @@ static void spinand_helper_erase(struct xfel_ctx_t * ctx, struct spinand_pdata_t
 		cbuf[clen++] = SPI_CMD_SPINAND_WAIT;
 		cbuf[clen++] = SPI_CMD_DESELECT;
 		cbuf[clen++] = SPI_CMD_END;
-		if(clen <= pdat->cmdlen)
-			fel_chip_spi_run(ctx, cbuf, clen);
+		if(clen > pdat->cmdlen || !fel_chip_spi_run(ctx, cbuf, clen))
+			return 0;
 		base += esize;
 		cnt -= esize;
 	}
+	return 1;
 }
 
-static void spinand_helper_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat, uint32_t addr, uint8_t * buf, uint32_t count)
+static int spinand_helper_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat, uint32_t addr, uint8_t * buf, uint32_t count)
 {
 	uint8_t * cbuf;
-	int32_t clen;
+	uint32_t clen;
 	uint8_t * txbuf;
-	int32_t txlen;
-	int32_t granularity, n;
+	uint32_t txlen;
+	uint32_t granularity, n;
 	uint32_t pa, ca;
 
+	if(pdat->swaplen <= 3 || pdat->cmdlen < 34)
+		return 0;
 	cbuf = malloc(pdat->cmdlen);
 	txbuf = malloc(pdat->swaplen);
 	if(cbuf && txbuf)
@@ -361,11 +381,14 @@ static void spinand_helper_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t
 		{
 			clen = 0;
 			txlen = 0;
-			while((clen < (pdat->cmdlen - 33 - 1)) && (txlen < ((int32_t)pdat->swaplen - granularity - 3)))
+			while(count && (clen + 34 <= pdat->cmdlen) && (txlen + granularity + 3 <= pdat->swaplen))
 			{
 				n = count > granularity ? granularity : count;
 				pa = addr / pdat->info.page_size;
 				ca = addr & (pdat->info.page_size - 1);
+				if(n > pdat->info.page_size - ca)
+					n = pdat->info.page_size - ca;
+				ca = spinand_column(&pdat->info, pa, ca);
 				cbuf[clen++] = SPI_CMD_SELECT;
 				cbuf[clen++] = SPI_CMD_FAST;
 				cbuf[clen++] = 1;
@@ -407,32 +430,35 @@ static void spinand_helper_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t
 				addr += n;
 				buf += n;
 				count -= n;
-
-				if(!count)
-					break;
 			}
 			cbuf[clen++] = SPI_CMD_END;
 			fel_write(ctx, pdat->swapbuf, txbuf, txlen);
-			if(clen <= pdat->cmdlen)
-				fel_chip_spi_run(ctx, cbuf, clen);
+			if(!fel_chip_spi_run(ctx, cbuf, clen))
+			{
+				free(cbuf);
+				free(txbuf);
+				return 0;
+			}
 		}
 	}
 	if(cbuf)
 		free(cbuf);
 	if(txbuf)
 		free(txbuf);
+	return count == 0;
 }
 
 int spinand_detect(struct xfel_ctx_t * ctx, char * name, uint64_t * capacity)
 {
 	struct spinand_pdata_t pdat;
 
-	if(spinand_helper_init(ctx, &pdat))
+	/* Read the ID without resetting the flash or clearing block protection. */
+	if(spinand_probe(ctx, &pdat))
 	{
 		if(name)
 			strcpy(name, pdat.info.name);
 		if(capacity)
-			*capacity = pdat.info.page_size * pdat.info.pages_per_block * pdat.info.blocks_per_die * pdat.info.ndies;
+			*capacity = spinand_capacity(&pdat.info);
 		return 1;
 	}
 	return 0;
@@ -446,7 +472,7 @@ int spinand_erase(struct xfel_ctx_t * ctx, uint64_t addr, uint64_t len)
 	int64_t cnt;
 	uint32_t esize, emask;
 
-	if(spinand_helper_init(ctx, &pdat))
+	if(spinand_probe(ctx, &pdat) && spinand_in_range(&pdat.info, addr, len) && spinand_prepare_write(ctx, &pdat))
 	{
 		esize = pdat.info.page_size * pdat.info.pages_per_block;
 		emask = esize - 1;
@@ -457,7 +483,8 @@ int spinand_erase(struct xfel_ctx_t * ctx, uint64_t addr, uint64_t len)
 		while(cnt > 0)
 		{
 			n = cnt > esize ? esize : cnt;
-			spinand_helper_erase(ctx, &pdat, base, n);
+			if(!spinand_helper_erase(ctx, &pdat, base, n))
+				return 0;
 			base += n;
 			cnt -= n;
 			progress_update(&p, n);
@@ -474,13 +501,14 @@ int spinand_read(struct xfel_ctx_t * ctx, uint64_t addr, void * buf, uint64_t le
 	struct progress_t p;
 	uint64_t n;
 
-	if(spinand_helper_init(ctx, &pdat))
+	if(spinand_probe(ctx, &pdat) && spinand_in_range(&pdat.info, addr, len) && spinand_wait_for_busy(ctx, &pdat))
 	{
 		progress_start(&p, len);
 		while(len > 0)
 		{
 			n = len > 65536 ? 65536 : len;
-			spinand_helper_read(ctx, &pdat, addr, buf, n);
+			if(!spinand_helper_read(ctx, &pdat, addr, buf, n))
+				return 0;
 			addr += n;
 			len -= n;
 			buf += n;
@@ -500,7 +528,7 @@ int spinand_write(struct xfel_ctx_t * ctx, uint64_t addr, void * buf, uint64_t l
 	int64_t cnt;
 	uint32_t esize, emask;
 
-	if(spinand_helper_init(ctx, &pdat))
+	if(spinand_probe(ctx, &pdat) && spinand_in_range(&pdat.info, addr, len) && spinand_prepare_write(ctx, &pdat))
 	{
 		esize = pdat.info.page_size * pdat.info.pages_per_block;
 		emask = esize - 1;
@@ -511,7 +539,8 @@ int spinand_write(struct xfel_ctx_t * ctx, uint64_t addr, void * buf, uint64_t l
 		while(cnt > 0)
 		{
 			n = cnt > esize ? esize : cnt;
-			spinand_helper_erase(ctx, &pdat, base, n);
+			if(!spinand_helper_erase(ctx, &pdat, base, n))
+				return 0;
 			base += n;
 			cnt -= n;
 			progress_update(&p, n);
@@ -521,8 +550,12 @@ int spinand_write(struct xfel_ctx_t * ctx, uint64_t addr, void * buf, uint64_t l
 		progress_start(&p, cnt);
 		while(cnt > 0)
 		{
-			n = cnt > 65536 ? 65536 : cnt;
-			spinand_helper_write(ctx, &pdat, base, buf, n);
+			/* Never program a page twice at an unaligned batch boundary. */
+			n = 65536 - (base % pdat.info.page_size);
+			if(n > cnt)
+				n = cnt;
+			if(!spinand_helper_write(ctx, &pdat, base, buf, n))
+				return 0;
 			base += n;
 			cnt -= n;
 			buf += n;
@@ -544,7 +577,7 @@ int spinand_splwrite(struct xfel_ctx_t * ctx, uint32_t splitsz, uint64_t addr, v
 	void * nbuf;
 	uint64_t nlen;
 
-	if(spinand_helper_init(ctx, &pdat))
+	if(len >= 20 && spinand_probe(ctx, &pdat))
 	{
 		esize = pdat.info.page_size * pdat.info.pages_per_block;
 		emask = esize - 1;
@@ -561,72 +594,54 @@ int spinand_splwrite(struct xfel_ctx_t * ctx, uint32_t splitsz, uint64_t addr, v
 			printf("Invalid a eGON boot image\r\n");
 			return 0;
 		}
-		uint32_t splsz = (pbuf[19] << 24) | (pbuf[18] << 16) | (pbuf[17] << 8) | (pbuf[16] << 0);
-		if(splsz > len)
+		uint32_t splsz = get_unaligned_le32(pbuf + 16);
+		if(splsz < 20 || splsz > len)
 		{
-			printf("The spl size is too large, please check!\r\n");
+			printf("Invalid SPL size\r\n");
 			return 0;
 		}
-		uint32_t tsplsz = (splsz * pdat.info.page_size / splitsz + esize) & ~emask;
-		if(addr >= tsplsz)
+		uint64_t pages = ((uint64_t)splsz + splitsz - 1) / splitsz;
+		uint64_t stride = (pages * pdat.info.page_size + emask) & ~(uint64_t)emask;
+		if(!spinand_in_range(&pdat.info, 0, stride) || addr > spinand_capacity(&pdat.info))
+			return 0;
+		uint64_t copies = addr < stride ? 1 : (addr + stride - 1) / stride;
+		nlen = copies * stride;
+		if(addr >= stride)
 		{
-			int copies = 0;
-			nlen = 0;
-			while(nlen < addr)
-			{
-				nlen += tsplsz;
-				copies++;
-			}
+			if(!spinand_in_range(&pdat.info, nlen, len))
+				return 0;
 			nlen += len;
-			nbuf = malloc(nlen);
-			if(nbuf)
-			{
-				uint8_t * pb = buf;
-				uint8_t * pnb = nbuf;
-				memset(pnb, 0xff, nlen);
-				for(int i = 0; i < splsz; i += splitsz)
-				{
-					memcpy(pnb, pb, splitsz);
-					pb += splitsz;
-					pnb += pdat.info.page_size;
-				}
-				for(int i = 1; i < copies; i++)
-				{
-					memcpy(nbuf + tsplsz * i, nbuf, tsplsz);
-				}
-				memcpy(nbuf + (nlen - len), buf, len);
-			}
-			else
-				return 0;
 		}
-		else
+		nbuf = malloc(nlen);
+		if(!nbuf)
+			return 0;
+		memset(nbuf, 0xff, nlen);
+		for(uint64_t i = 0; i < pages; i++)
 		{
-			nlen = tsplsz;
-			nbuf = malloc(nlen);
-			if(nbuf)
-			{
-				uint8_t * pb = buf;
-				uint8_t * pnb = nbuf;
-				memset(pnb, 0xff, nlen);
-				for(int i = 0; i < splsz; i += splitsz)
-				{
-					memcpy(pnb, pb, splitsz);
-					pb += splitsz;
-					pnb += pdat.info.page_size;
-				}
-			}
-			else
-				return 0;
+			uint64_t remaining = splsz - i * splitsz;
+			memcpy(nbuf + i * pdat.info.page_size, pbuf + i * splitsz, remaining < splitsz ? remaining : splitsz);
+		}
+		for(uint64_t i = 1; i < copies; i++)
+			memcpy(nbuf + i * stride, nbuf, stride);
+		if(addr >= stride)
+			memcpy(nbuf + nlen - len, buf, len);
+		if(!spinand_prepare_write(ctx, &pdat))
+		{
+			free(nbuf);
+			return 0;
 		}
 		uint8_t * pnbuf = nbuf;
-		base = 0 & ~emask;
-		cnt = (0 & emask) + nlen;
-		cnt = (cnt + ((cnt & emask) ? esize : 0)) & ~emask;
+		base = 0;
+		cnt = (nlen + emask) & ~(uint64_t)emask;
 		progress_start(&p, cnt);
 		while(cnt > 0)
 		{
 			n = cnt > esize ? esize : cnt;
-			spinand_helper_erase(ctx, &pdat, base, n);
+			if(!spinand_helper_erase(ctx, &pdat, base, n))
+			{
+				free(nbuf);
+				return 0;
+			}
 			base += n;
 			cnt -= n;
 			progress_update(&p, n);
@@ -637,7 +652,11 @@ int spinand_splwrite(struct xfel_ctx_t * ctx, uint32_t splitsz, uint64_t addr, v
 		while(cnt > 0)
 		{
 			n = cnt > 65536 ? 65536 : cnt;
-			spinand_helper_write(ctx, &pdat, base, pnbuf, n);
+			if(!spinand_helper_write(ctx, &pdat, base, pnbuf, n))
+			{
+				free(nbuf);
+				return 0;
+			}
 			base += n;
 			cnt -= n;
 			pnbuf += n;

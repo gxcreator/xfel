@@ -41,7 +41,7 @@
 | R40 | Quad-Core ARM Cortex-A7 @ 1.2 GHz | 0x00170100 | ✓ | ✓ | ✓ | ✗ | ✓ | ✗ | ✗ |
 | R128 | ARM Cortex-M33 and C906 RISC-V | 0x00188300 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | R328 | Dual-Core Cortex-A7 | 0x00182100 | ✓ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ |
-| R329 | Dual-Core Cortex-A53 | 0x00185100 | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| R329 | Dual-Core Cortex-A53 | 0x00185100 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | R528 | Dual-Core Cortex-A7 | 0x00185900 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | S3 | Single-core Cortex-A7 | 0x00168100 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | T113 | Dual-Core Cortex-A7 | 0x00185900 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
