@@ -366,6 +366,8 @@ static void spinand_helper_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t
 				n = count > granularity ? granularity : count;
 				pa = addr / pdat->info.page_size;
 				ca = addr & (pdat->info.page_size - 1);
+				if(n > pdat->info.page_size - ca)
+					n = pdat->info.page_size - ca;
 				cbuf[clen++] = SPI_CMD_SELECT;
 				cbuf[clen++] = SPI_CMD_FAST;
 				cbuf[clen++] = 1;
