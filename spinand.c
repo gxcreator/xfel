@@ -251,11 +251,23 @@ static inline int spinand_wait_for_busy(struct xfel_ctx_t * ctx, struct spinand_
 	return 0;
 }
 
-static int spinand_helper_init(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat)
+static uint64_t spinand_capacity(const struct spinand_info_t * info)
+{
+	return (uint64_t)info->page_size * info->pages_per_block * info->blocks_per_die * info->ndies;
+}
+
+static int spinand_in_range(const struct spinand_info_t * info, uint64_t addr, uint64_t len)
+{
+	uint64_t capacity = spinand_capacity(info);
+	return addr < capacity && len <= capacity - addr;
+}
+
+static int spinand_helper_init(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat, uint64_t addr, uint64_t len)
 {
 	uint8_t val;
 
-	if(fel_spi_init(ctx, &pdat->swapbuf, &pdat->swaplen, &pdat->cmdlen) && spinand_info(ctx, pdat))
+	if(fel_spi_init(ctx, &pdat->swapbuf, &pdat->swaplen, &pdat->cmdlen) && spinand_info(ctx, pdat) &&
+	   spinand_in_range(&pdat->info, addr, len))
 	{
 		spinand_reset(ctx, pdat);
 		spinand_wait_for_busy(ctx, pdat);
@@ -427,12 +439,12 @@ int spinand_detect(struct xfel_ctx_t * ctx, char * name, uint64_t * capacity)
 {
 	struct spinand_pdata_t pdat;
 
-	if(spinand_helper_init(ctx, &pdat))
+	if(spinand_helper_init(ctx, &pdat, 0, 0))
 	{
 		if(name)
 			strcpy(name, pdat.info.name);
 		if(capacity)
-			*capacity = pdat.info.page_size * pdat.info.pages_per_block * pdat.info.blocks_per_die * pdat.info.ndies;
+			*capacity = spinand_capacity(&pdat.info);
 		return 1;
 	}
 	return 0;
@@ -446,7 +458,7 @@ int spinand_erase(struct xfel_ctx_t * ctx, uint64_t addr, uint64_t len)
 	int64_t cnt;
 	uint32_t esize, emask;
 
-	if(spinand_helper_init(ctx, &pdat))
+	if(len && spinand_helper_init(ctx, &pdat, addr, len))
 	{
 		esize = pdat.info.page_size * pdat.info.pages_per_block;
 		emask = esize - 1;
@@ -474,7 +486,7 @@ int spinand_read(struct xfel_ctx_t * ctx, uint64_t addr, void * buf, uint64_t le
 	struct progress_t p;
 	uint64_t n;
 
-	if(spinand_helper_init(ctx, &pdat))
+	if(len && spinand_helper_init(ctx, &pdat, addr, len))
 	{
 		progress_start(&p, len);
 		while(len > 0)
@@ -500,7 +512,7 @@ int spinand_write(struct xfel_ctx_t * ctx, uint64_t addr, void * buf, uint64_t l
 	int64_t cnt;
 	uint32_t esize, emask;
 
-	if(spinand_helper_init(ctx, &pdat))
+	if(len && spinand_helper_init(ctx, &pdat, addr, len))
 	{
 		esize = pdat.info.page_size * pdat.info.pages_per_block;
 		emask = esize - 1;
@@ -544,7 +556,7 @@ int spinand_splwrite(struct xfel_ctx_t * ctx, uint32_t splitsz, uint64_t addr, v
 	void * nbuf;
 	uint64_t nlen;
 
-	if(spinand_helper_init(ctx, &pdat))
+	if(len && spinand_helper_init(ctx, &pdat, 0, len))
 	{
 		esize = pdat.info.page_size * pdat.info.pages_per_block;
 		emask = esize - 1;
