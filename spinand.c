@@ -567,61 +567,37 @@ int spinand_splwrite(struct xfel_ctx_t * ctx, uint32_t splitsz, uint64_t addr, v
 			printf("The spl size is too large, please check!\r\n");
 			return 0;
 		}
-		uint32_t tsplsz = (splsz * pdat.info.page_size / splitsz + esize) & ~emask;
-		if(addr >= tsplsz)
+		uint64_t capacity = (uint64_t)esize * pdat.info.blocks_per_die * pdat.info.ndies;
+		uint64_t pages = ((uint64_t)splsz + splitsz - 1) / splitsz;
+		uint64_t stride = (pages * pdat.info.page_size + emask) & ~(uint64_t)emask;
+		if(!stride || stride > capacity || addr > capacity)
+			return 0;
+		uint64_t copies = addr < stride ? 1 : (addr + stride - 1) / stride;
+		nlen = copies * stride;
+		if(addr >= stride)
 		{
-			int copies = 0;
-			nlen = 0;
-			while(nlen < addr)
-			{
-				nlen += tsplsz;
-				copies++;
-			}
+			if(nlen > capacity || len > capacity - nlen)
+				return 0;
 			nlen += len;
-			nbuf = malloc(nlen);
-			if(nbuf)
-			{
-				uint8_t * pb = buf;
-				uint8_t * pnb = nbuf;
-				memset(pnb, 0xff, nlen);
-				for(int i = 0; i < splsz; i += splitsz)
-				{
-					memcpy(pnb, pb, splitsz);
-					pb += splitsz;
-					pnb += pdat.info.page_size;
-				}
-				for(int i = 1; i < copies; i++)
-				{
-					memcpy(nbuf + tsplsz * i, nbuf, tsplsz);
-				}
-				memcpy(nbuf + (nlen - len), buf, len);
-			}
-			else
-				return 0;
 		}
-		else
+		if(nlen > SIZE_MAX)
+			return 0;
+		nbuf = malloc(nlen);
+		if(!nbuf)
+			return 0;
+		memset(nbuf, 0xff, nlen);
+		for(uint64_t i = 0; i < pages; i++)
 		{
-			nlen = tsplsz;
-			nbuf = malloc(nlen);
-			if(nbuf)
-			{
-				uint8_t * pb = buf;
-				uint8_t * pnb = nbuf;
-				memset(pnb, 0xff, nlen);
-				for(int i = 0; i < splsz; i += splitsz)
-				{
-					memcpy(pnb, pb, splitsz);
-					pb += splitsz;
-					pnb += pdat.info.page_size;
-				}
-			}
-			else
-				return 0;
+			uint64_t remaining = splsz - i * splitsz;
+			memcpy(nbuf + i * pdat.info.page_size, pbuf + i * splitsz, remaining < splitsz ? remaining : splitsz);
 		}
+		for(uint64_t i = 1; i < copies; i++)
+			memcpy(nbuf + i * stride, nbuf, stride);
+		if(addr >= stride)
+			memcpy(nbuf + nlen - len, buf, len);
 		uint8_t * pnbuf = nbuf;
-		base = 0 & ~emask;
-		cnt = (0 & emask) + nlen;
-		cnt = (cnt + ((cnt & emask) ? esize : 0)) & ~emask;
+		base = 0;
+		cnt = (nlen + emask) & ~(uint64_t)emask;
 		progress_start(&p, cnt);
 		while(cnt > 0)
 		{
