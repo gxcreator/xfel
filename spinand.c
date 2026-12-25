@@ -243,12 +243,7 @@ static inline int spinand_wait_for_busy(struct xfel_ctx_t * ctx, struct spinand_
 	cbuf[clen++] = SPI_CMD_SPINAND_WAIT;
 	cbuf[clen++] = SPI_CMD_DESELECT;
 	cbuf[clen++] = SPI_CMD_END;
-	if(clen <= pdat->cmdlen)
-	{
-		fel_chip_spi_run(ctx, cbuf, clen);
-		return 1;
-	}
-	return 0;
+	return clen <= pdat->cmdlen && fel_chip_spi_run(ctx, cbuf, clen);
 }
 
 static int spinand_helper_init(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat)
@@ -269,7 +264,7 @@ static int spinand_helper_init(struct xfel_ctx_t * ctx, struct spinand_pdata_t *
 	return 0;
 }
 
-static void spinand_helper_read(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat, uint32_t addr, uint8_t * buf, uint32_t count)
+static int spinand_helper_read(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat, uint32_t addr, uint8_t * buf, uint32_t count)
 {
 	uint32_t pa, ca;
 	uint32_t n;
@@ -284,21 +279,23 @@ static void spinand_helper_read(struct xfel_ctx_t * ctx, struct spinand_pdata_t 
 		tx[1] = (uint8_t)(pa >> 16);
 		tx[2] = (uint8_t)(pa >> 8);
 		tx[3] = (uint8_t)(pa >> 0);
-		fel_spi_xfer(ctx, pdat->swapbuf, pdat->swaplen, pdat->cmdlen, tx, 4, 0, 0);
-		spinand_wait_for_busy(ctx, pdat);
+		if(!fel_spi_xfer(ctx, pdat->swapbuf, pdat->swaplen, pdat->cmdlen, tx, 4, 0, 0) ||
+		   !spinand_wait_for_busy(ctx, pdat))
+			return 0;
 		tx[0] = OPCODE_READ_PAGE_FROM_CACHE;
 		tx[1] = (uint8_t)(ca >> 8);
 		tx[2] = (uint8_t)(ca >> 0);
 		tx[3] = 0x0;
-		fel_spi_xfer(ctx, pdat->swapbuf, pdat->swaplen, pdat->cmdlen, tx, 4, buf, n);
-		spinand_wait_for_busy(ctx, pdat);
+		if(!fel_spi_xfer(ctx, pdat->swapbuf, pdat->swaplen, pdat->cmdlen, tx, 4, buf, n))
+			return 0;
 		addr += n;
 		buf += n;
 		count -= n;
 	}
+	return 1;
 }
 
-static void spinand_helper_erase(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat, uint64_t addr, uint64_t count)
+static int spinand_helper_erase(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat, uint64_t addr, uint64_t count)
 {
 	uint64_t base;
 	int64_t cnt;
@@ -336,11 +333,12 @@ static void spinand_helper_erase(struct xfel_ctx_t * ctx, struct spinand_pdata_t
 		cbuf[clen++] = SPI_CMD_SPINAND_WAIT;
 		cbuf[clen++] = SPI_CMD_DESELECT;
 		cbuf[clen++] = SPI_CMD_END;
-		if(clen <= pdat->cmdlen)
-			fel_chip_spi_run(ctx, cbuf, clen);
+		if(clen > pdat->cmdlen || !fel_chip_spi_run(ctx, cbuf, clen))
+			return 0;
 		base += esize;
 		cnt -= esize;
 	}
+	return 1;
 }
 
 static void spinand_helper_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat, uint32_t addr, uint8_t * buf, uint32_t count)
@@ -457,7 +455,8 @@ int spinand_erase(struct xfel_ctx_t * ctx, uint64_t addr, uint64_t len)
 		while(cnt > 0)
 		{
 			n = cnt > esize ? esize : cnt;
-			spinand_helper_erase(ctx, &pdat, base, n);
+			if(!spinand_helper_erase(ctx, &pdat, base, n))
+				return 0;
 			base += n;
 			cnt -= n;
 			progress_update(&p, n);
@@ -480,7 +479,8 @@ int spinand_read(struct xfel_ctx_t * ctx, uint64_t addr, void * buf, uint64_t le
 		while(len > 0)
 		{
 			n = len > 65536 ? 65536 : len;
-			spinand_helper_read(ctx, &pdat, addr, buf, n);
+			if(!spinand_helper_read(ctx, &pdat, addr, buf, n))
+				return 0;
 			addr += n;
 			len -= n;
 			buf += n;
@@ -511,7 +511,8 @@ int spinand_write(struct xfel_ctx_t * ctx, uint64_t addr, void * buf, uint64_t l
 		while(cnt > 0)
 		{
 			n = cnt > esize ? esize : cnt;
-			spinand_helper_erase(ctx, &pdat, base, n);
+			if(!spinand_helper_erase(ctx, &pdat, base, n))
+				return 0;
 			base += n;
 			cnt -= n;
 			progress_update(&p, n);
@@ -626,7 +627,11 @@ int spinand_splwrite(struct xfel_ctx_t * ctx, uint32_t splitsz, uint64_t addr, v
 		while(cnt > 0)
 		{
 			n = cnt > esize ? esize : cnt;
-			spinand_helper_erase(ctx, &pdat, base, n);
+			if(!spinand_helper_erase(ctx, &pdat, base, n))
+			{
+				free(nbuf);
+				return 0;
+			}
 			base += n;
 			cnt -= n;
 			progress_update(&p, n);
