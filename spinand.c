@@ -543,6 +543,8 @@ int spinand_splwrite(struct xfel_ctx_t * ctx, uint32_t splitsz, uint64_t addr, v
 	uint32_t esize, emask;
 	void * nbuf;
 	uint64_t nlen;
+	if(len < 20)
+		return 0;
 
 	if(spinand_helper_init(ctx, &pdat))
 	{
@@ -561,10 +563,10 @@ int spinand_splwrite(struct xfel_ctx_t * ctx, uint32_t splitsz, uint64_t addr, v
 			printf("Invalid a eGON boot image\r\n");
 			return 0;
 		}
-		uint32_t splsz = (pbuf[19] << 24) | (pbuf[18] << 16) | (pbuf[17] << 8) | (pbuf[16] << 0);
-		if(splsz > len)
+		uint32_t splsz = ((uint32_t)pbuf[19] << 24) | (pbuf[18] << 16) | (pbuf[17] << 8) | pbuf[16];
+		if(splsz < 20 || splsz > len)
 		{
-			printf("The spl size is too large, please check!\r\n");
+			printf("Invalid SPL size\r\n");
 			return 0;
 		}
 		uint32_t tsplsz = (splsz * pdat.info.page_size / splitsz + esize) & ~emask;
