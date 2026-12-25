@@ -200,6 +200,15 @@ static inline int spinand_info(struct xfel_ctx_t * ctx, struct spinand_pdata_t *
 	return 0;
 }
 
+/* On two-plane parts, the low block bit selects the cache plane above
+ * the data and spare column bits (e.g. bit 12 on MT29F2G01ABAGD). */
+static uint32_t spinand_column(const struct spinand_info_t * info, uint32_t page, uint32_t column)
+{
+	if(info->planes_per_die == 2 && ((page / info->pages_per_block) & 1))
+		column |= info->page_size << 1;
+	return column;
+}
+
 static inline int spinand_reset(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat)
 {
 	uint8_t tx[1];
@@ -287,6 +296,7 @@ static void spinand_helper_read(struct xfel_ctx_t * ctx, struct spinand_pdata_t 
 		fel_spi_xfer(ctx, pdat->swapbuf, pdat->swaplen, pdat->cmdlen, tx, 4, 0, 0);
 		spinand_wait_for_busy(ctx, pdat);
 		tx[0] = OPCODE_READ_PAGE_FROM_CACHE;
+		ca = spinand_column(&pdat->info, pa, ca);
 		tx[1] = (uint8_t)(ca >> 8);
 		tx[2] = (uint8_t)(ca >> 0);
 		tx[3] = 0x0;
@@ -400,6 +410,7 @@ static void spinand_helper_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t
 				cbuf[clen++] = SPI_CMD_SPINAND_WAIT;
 				cbuf[clen++] = SPI_CMD_DESELECT;
 				txbuf[txlen++] = OPCODE_PROGRAM_LOAD;
+				ca = spinand_column(&pdat->info, pa, ca);
 				txbuf[txlen++] = (uint8_t)(ca >> 8);
 				txbuf[txlen++] = (uint8_t)(ca >> 0);
 				memcpy(&txbuf[txlen], buf, n);
