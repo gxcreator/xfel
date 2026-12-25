@@ -343,7 +343,7 @@ static void spinand_helper_erase(struct xfel_ctx_t * ctx, struct spinand_pdata_t
 	}
 }
 
-static void spinand_helper_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat, uint32_t addr, uint8_t * buf, uint32_t count)
+static int spinand_helper_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat, uint32_t addr, uint8_t * buf, uint32_t count)
 {
 	uint8_t * cbuf;
 	int32_t clen;
@@ -413,14 +413,19 @@ static void spinand_helper_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t
 			}
 			cbuf[clen++] = SPI_CMD_END;
 			fel_write(ctx, pdat->swapbuf, txbuf, txlen);
-			if(clen <= pdat->cmdlen)
-				fel_chip_spi_run(ctx, cbuf, clen);
+			if(clen > pdat->cmdlen || !fel_chip_spi_run(ctx, cbuf, clen))
+			{
+				free(cbuf);
+				free(txbuf);
+				return 0;
+			}
 		}
 	}
 	if(cbuf)
 		free(cbuf);
 	if(txbuf)
 		free(txbuf);
+	return count == 0;
 }
 
 int spinand_detect(struct xfel_ctx_t * ctx, char * name, uint64_t * capacity)
@@ -521,8 +526,13 @@ int spinand_write(struct xfel_ctx_t * ctx, uint64_t addr, void * buf, uint64_t l
 		progress_start(&p, cnt);
 		while(cnt > 0)
 		{
-			n = cnt > 65536 ? 65536 : cnt;
-			spinand_helper_write(ctx, &pdat, base, buf, n);
+			/* Finish an initial partial page before sending full 64 KiB batches. */
+			uint32_t offset = base % pdat.info.page_size;
+			n = offset ? pdat.info.page_size - offset : 65536;
+			if(n > cnt)
+				n = cnt;
+			if(!spinand_helper_write(ctx, &pdat, base, buf, n))
+				return 0;
 			base += n;
 			cnt -= n;
 			buf += n;
@@ -637,7 +647,11 @@ int spinand_splwrite(struct xfel_ctx_t * ctx, uint32_t splitsz, uint64_t addr, v
 		while(cnt > 0)
 		{
 			n = cnt > 65536 ? 65536 : cnt;
-			spinand_helper_write(ctx, &pdat, base, pnbuf, n);
+			if(!spinand_helper_write(ctx, &pdat, base, pnbuf, n))
+			{
+				free(nbuf);
+				return 0;
+			}
 			base += n;
 			cnt -= n;
 			pnbuf += n;
