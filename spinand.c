@@ -253,17 +253,10 @@ static inline int spinand_wait_for_busy(struct xfel_ctx_t * ctx, struct spinand_
 
 static int spinand_helper_init(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat)
 {
-	uint8_t val;
+	/* Identify the flash without resetting it or clearing block protection. */
 
 	if(fel_spi_init(ctx, &pdat->swapbuf, &pdat->swaplen, &pdat->cmdlen) && spinand_info(ctx, pdat))
 	{
-		spinand_reset(ctx, pdat);
-		spinand_wait_for_busy(ctx, pdat);
-		if(spinand_get_feature(ctx, pdat, OPCODE_FEATURE_PROTECT, &val) && (val != 0x0))
-		{
-			spinand_set_feature(ctx, pdat, OPCODE_FEATURE_PROTECT, 0x0);
-			spinand_wait_for_busy(ctx, pdat);
-		}
 		return 1;
 	}
 	return 0;
@@ -423,6 +416,17 @@ static void spinand_helper_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t
 		free(txbuf);
 }
 
+static int spinand_prepare_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat)
+{
+	uint8_t val;
+
+	if(!spinand_reset(ctx, pdat) || !spinand_wait_for_busy(ctx, pdat))
+		return 0;
+	if(!spinand_get_feature(ctx, pdat, OPCODE_FEATURE_PROTECT, &val))
+		return 0;
+	return !val || (spinand_set_feature(ctx, pdat, OPCODE_FEATURE_PROTECT, 0) && spinand_wait_for_busy(ctx, pdat));
+}
+
 int spinand_detect(struct xfel_ctx_t * ctx, char * name, uint64_t * capacity)
 {
 	struct spinand_pdata_t pdat;
@@ -453,6 +457,8 @@ int spinand_erase(struct xfel_ctx_t * ctx, uint64_t addr, uint64_t len)
 		base = addr & ~emask;
 		cnt = (addr & emask) + len;
 		cnt = (cnt + ((cnt & emask) ? esize : 0)) & ~emask;
+		if(!spinand_prepare_write(ctx, &pdat))
+			return 0;
 		progress_start(&p, cnt);
 		while(cnt > 0)
 		{
@@ -476,6 +482,8 @@ int spinand_read(struct xfel_ctx_t * ctx, uint64_t addr, void * buf, uint64_t le
 
 	if(spinand_helper_init(ctx, &pdat))
 	{
+		if(!spinand_wait_for_busy(ctx, &pdat))
+			return 0;
 		progress_start(&p, len);
 		while(len > 0)
 		{
@@ -507,6 +515,8 @@ int spinand_write(struct xfel_ctx_t * ctx, uint64_t addr, void * buf, uint64_t l
 		base = addr & ~emask;
 		cnt = (addr & emask) + len;
 		cnt = (cnt + ((cnt & emask) ? esize : 0)) & ~emask;
+		if(!spinand_prepare_write(ctx, &pdat))
+			return 0;
 		progress_start(&p, cnt);
 		while(cnt > 0)
 		{
@@ -623,6 +633,11 @@ int spinand_splwrite(struct xfel_ctx_t * ctx, uint32_t splitsz, uint64_t addr, v
 		cnt = (0 & emask) + nlen;
 		cnt = (cnt + ((cnt & emask) ? esize : 0)) & ~emask;
 		progress_start(&p, cnt);
+		if(!spinand_prepare_write(ctx, &pdat))
+		{
+			free(nbuf);
+			return 0;
+		}
 		while(cnt > 0)
 		{
 			n = cnt > esize ? esize : cnt;
