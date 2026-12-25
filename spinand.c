@@ -346,10 +346,10 @@ static void spinand_helper_erase(struct xfel_ctx_t * ctx, struct spinand_pdata_t
 static void spinand_helper_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t * pdat, uint32_t addr, uint8_t * buf, uint32_t count)
 {
 	uint8_t * cbuf;
-	int32_t clen;
+	uint32_t clen;
 	uint8_t * txbuf;
-	int32_t txlen;
-	int32_t granularity, n;
+	uint32_t txlen;
+	uint32_t granularity, n;
 	uint32_t pa, ca;
 
 	cbuf = malloc(pdat->cmdlen);
@@ -361,7 +361,7 @@ static void spinand_helper_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t
 		{
 			clen = 0;
 			txlen = 0;
-			while((clen < (pdat->cmdlen - 33 - 1)) && (txlen < ((int32_t)pdat->swaplen - granularity - 3)))
+			while(count && (clen + 34 <= pdat->cmdlen) && (txlen + granularity + 3 <= pdat->swaplen))
 			{
 				n = count > granularity ? granularity : count;
 				pa = addr / pdat->info.page_size;
@@ -407,9 +407,6 @@ static void spinand_helper_write(struct xfel_ctx_t * ctx, struct spinand_pdata_t
 				addr += n;
 				buf += n;
 				count -= n;
-
-				if(!count)
-					break;
 			}
 			cbuf[clen++] = SPI_CMD_END;
 			fel_write(ctx, pdat->swapbuf, txbuf, txlen);
@@ -436,6 +433,12 @@ int spinand_detect(struct xfel_ctx_t * ctx, char * name, uint64_t * capacity)
 		return 1;
 	}
 	return 0;
+}
+
+static int spinand_buffers_valid(const struct spinand_pdata_t * pdat)
+{
+	/* One program sequence plus END, and a load opcode, column and data. */
+	return pdat->cmdlen >= 34 && pdat->swaplen > 3;
 }
 
 int spinand_erase(struct xfel_ctx_t * ctx, uint64_t addr, uint64_t len)
@@ -503,6 +506,8 @@ int spinand_write(struct xfel_ctx_t * ctx, uint64_t addr, void * buf, uint64_t l
 	if(spinand_helper_init(ctx, &pdat))
 	{
 		esize = pdat.info.page_size * pdat.info.pages_per_block;
+		if(!spinand_buffers_valid(&pdat))
+			return 0;
 		emask = esize - 1;
 		base = addr & ~emask;
 		cnt = (addr & emask) + len;
@@ -547,6 +552,8 @@ int spinand_splwrite(struct xfel_ctx_t * ctx, uint32_t splitsz, uint64_t addr, v
 	if(spinand_helper_init(ctx, &pdat))
 	{
 		esize = pdat.info.page_size * pdat.info.pages_per_block;
+		if(!spinand_buffers_valid(&pdat))
+			return 0;
 		emask = esize - 1;
 		if((splitsz <= 0) || (splitsz > pdat.info.page_size))
 			splitsz = pdat.info.page_size;
